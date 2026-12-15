@@ -56,6 +56,11 @@ pub struct UnitId {
   pub scope: UnitScope,
 }
 
+/// Whether this process is running as root (on the local machine, not any `--host`).
+pub fn running_as_root() -> bool {
+  nix::unistd::geteuid().is_root()
+}
+
 impl UnitId {
   /// Whether this identifies a unit template rather than a concrete instance.
   ///
@@ -186,7 +191,7 @@ pub async fn get_unit_files(scope: Scope, services: &[String]) -> Result<Vec<Uni
   }
 
   let mut ret = vec![];
-  let is_root = nix::unistd::geteuid().is_root();
+  let is_root = running_as_root();
   info!("get_unit_files: is_root={}, scope={:?}", is_root, scope);
 
   for unit_scope in unit_scopes {
@@ -252,7 +257,7 @@ pub async fn get_all_services(scope: Scope, services: &[String]) -> Result<Servi
   let mut units = vec![];
   let mut refreshed_scopes = vec![];
 
-  let is_root = nix::unistd::geteuid().is_root();
+  let is_root = running_as_root();
 
   match scope {
     Scope::Global => {

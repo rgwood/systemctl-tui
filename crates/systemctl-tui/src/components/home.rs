@@ -565,15 +565,23 @@ impl Home {
       ));
     }
 
-    if let Some(Ok(file_path)) = &selected.unit.file_path {
+    if let Some(Ok(_)) = &selected.unit.file_path {
       menu_items.push(MenuItem::new("Copy unit file path", Action::CopyUnitFilePath, Some(KeyCode::Char('c'))));
-      // Remote unit files can't be opened in a local editor, so we show them read-only instead
-      let label = if crate::ssh::remote_host().is_some() { "View unit file" } else { "Edit unit file" };
-      menu_items.push(MenuItem::new(
-        label,
-        Action::EditUnitFile { unit: selected.unit.id(), path: file_path.clone() },
-        Some(KeyCode::Char('e')),
-      ));
+      let unit = selected.unit.id();
+      // Editing on a remote host isn't supported yet, but viewing is
+      if crate::ssh::remote_host().is_none() {
+        menu_items.push(MenuItem::new(
+          "Edit unit (drop-in override)",
+          Action::EditUnit { unit: unit.clone(), full: false },
+          Some(KeyCode::Char('e')),
+        ));
+        menu_items.push(MenuItem::new(
+          "Edit full unit file",
+          Action::EditUnit { unit: unit.clone(), full: true },
+          Some(KeyCode::Char('E')),
+        ));
+      }
+      menu_items.push(MenuItem::new("View unit file", Action::ViewUnit(unit), Some(KeyCode::Char('v'))));
     }
 
     menu_items
@@ -1299,10 +1307,15 @@ impl Component for Home {
             vec![Action::Render]
           },
           KeyCode::Char('/') => vec![Action::EnterMode(Mode::Search)],
-          KeyCode::Char('e') => {
+          KeyCode::Char(c @ ('e' | 'E' | 'v')) => {
             if let Some(selected) = self.filtered_units.selected() {
-              if let Some(Ok(file_path)) = &selected.unit.file_path {
-                return vec![Action::EditUnitFile { unit: selected.unit.id(), path: file_path.clone() }];
+              if let Some(Ok(_)) = &selected.unit.file_path {
+                let unit = selected.unit.id();
+                return vec![match c {
+                  'e' => Action::EditUnit { unit, full: false },
+                  'E' => Action::EditUnit { unit, full: true },
+                  _ => Action::ViewUnit(unit),
+                }];
               }
             }
             vec![]
@@ -2571,7 +2584,7 @@ impl Component for Home {
     }
 
     if self.mode == Mode::Help {
-      let popup = f.area().centered(Constraint::Length(50), Constraint::Length(21));
+      let popup = f.area().centered(Constraint::Length(50), Constraint::Length(24));
 
       let primary = |s| Span::styled(s, Style::default().fg(theme.primary));
       let help_lines = vec![
@@ -2586,6 +2599,9 @@ impl Component for Home {
         Line::from(vec![primary("Home"), Span::raw(" / "), primary("End"), Span::raw(" scroll to top/bottom")]),
         Line::from(vec![primary("Enter"), Span::raw(" or "), primary("Space"), Span::raw(" open unit commands")]),
         Line::from(vec![primary("f"), Span::raw(" / "), primary("F2"), Span::raw(" filter units")]),
+        Line::from(vec![primary("e"), Span::raw(" edit unit (drop-in override)")]),
+        Line::from(vec![primary("E"), Span::raw(" edit full unit file")]),
+        Line::from(vec![primary("v"), Span::raw(" view unit file and drop-ins")]),
         Line::from(vec![primary("?"), Span::raw(" / "), primary("F1"), Span::raw(" open this help pane")]),
         Line::from(vec![primary("mouse"), Span::raw(": drag to select+copy logs, wheel to scroll")]),
         Line::from(""),
@@ -2684,8 +2700,8 @@ impl Component for Home {
         Line::from(span("Unit commands: enter | All commands: ctrl+p | Filter: F2 | Navigate: tab", theme.primary))
       },
       Mode::ServiceList => {
-        // In remote mode `e` views the unit file (read-only) rather than editing it
-        let edit_help = if crate::ssh::remote_host().is_some() { "View: e" } else { "Edit: e" };
+        // Editing isn't supported in remote mode yet
+        let edit_help = if crate::ssh::remote_host().is_some() { "View: v" } else { "Edit: e/E | View: v" };
         let mut spans = vec![Span::styled(
           format!("Unit commands: enter | All commands: ctrl+p | Logs: o | {edit_help} | Filter: f/F2"),
           Style::default().fg(theme.primary),
@@ -3138,7 +3154,10 @@ mod tests {
     home.dispatch(Action::EnterMode(Mode::ActionMenu));
 
     let names = home.menu_items.items.iter().map(|item| item.name.as_str()).collect_vec();
-    assert_eq!(names, ["Mask", "Copy unit file path", "Edit unit file"]);
+    assert_eq!(
+      names,
+      ["Mask", "Copy unit file path", "Edit unit (drop-in override)", "Edit full unit file", "View unit file"]
+    );
   }
 
   #[test]

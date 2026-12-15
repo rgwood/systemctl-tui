@@ -44,7 +44,10 @@ pub enum Action {
   ScrollToTop,
   ScrollToBottom,
   ToggleLogOrder,
-  EditUnitFile { unit: UnitId, path: String },
+  // `systemctl edit` the unit: a drop-in override, or (with `full`) the whole unit file
+  EditUnit { unit: UnitId, full: bool },
+  // `systemctl cat` the unit (its file plus any drop-ins) in a pager
+  ViewUnit(UnitId),
   OpenLogsInPager { logs: Vec<String> },
   Noop,
 }
