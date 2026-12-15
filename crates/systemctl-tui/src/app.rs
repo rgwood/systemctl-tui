@@ -1,7 +1,9 @@
-use std::{process::Command, sync::Arc};
+use std::{
+  process::{Command, ExitStatus},
+  sync::Arc,
+};
 
 use anyhow::{Context, Result};
-use log::error;
 use tokio::sync::{mpsc, Mutex};
 use tracing::debug;
 
@@ -12,7 +14,7 @@ use crate::{
     Component,
   },
   event::EventHandler,
-  systemd::{get_all_services, Scope},
+  systemd::{get_all_services, running_as_root, Scope, UnitId, UnitScope},
   terminal::TerminalHandler,
 };
 
@@ -95,65 +97,71 @@ impl App {
           Action::Noop => {},
           Action::Quit => self.should_quit = true,
           Action::Resize(_, _) => terminal.render().await,
-          // This would normally be in home.rs, but it needs to do some terminal and event handling stuff that's easier here
-          Action::EditUnitFile { unit, path } => {
-            // The unit file lives on the remote host; we can't open it in a local editor,
-            // but we can fetch it over SSH and show it read-only in the local pager
+          // These would normally be in home.rs, but they need to do some terminal and event handling stuff that's easier here
+          Action::EditUnit { unit, full } => {
+            if crate::ssh::remote_host().is_some() {
+              action_tx.send(Action::EnterError(
+                "Editing unit files on a remote host isn't supported yet. Press v to view the unit file instead."
+                  .into(),
+              ))?;
+              continue;
+            }
+
+            // `systemctl edit` writes the override somewhere systemd won't clobber on package
+            // updates (unlike editing a vendor file in /usr/lib directly), and runs daemon-reload
+            // itself if anything changed
+            let verb: &[&str] = if full { &["edit", "--full"] } else { &["edit"] };
+            let cmd = systemctl_command(&unit, verb);
+            match run_in_terminal(self.home.clone(), &terminal, &mut event, &action_tx, cmd, failure_hint(&unit))
+              .await?
+            {
+              Ok(status) if status.success() => {
+                action_tx.send(Action::RefreshUnitRuntimeInfo(unit))?;
+                action_tx.send(Action::RefreshServices)?;
+                action_tx.send(Action::RefreshUnitFiles)?;
+                action_tx.send(Action::EnterMode(Mode::ServiceList))?;
+              },
+              // run_in_terminal already paused so the user could read systemctl's own error
+              Ok(_) => action_tx.send(Action::EnterMode(Mode::ServiceList))?,
+              Err(e) => action_tx.send(Action::EnterError(format!("Failed to run `systemctl edit`: {e}")))?,
+            }
+          },
+          Action::ViewUnit(unit) => {
             if let Some(ssh_host) = crate::ssh::remote_host() {
-              match ssh_host.command("cat", &[&path]).output() {
+              // Can't hand the remote pager our terminal easily, so fetch the text and page it locally
+              let args = systemctl_args(&unit, &["cat"]);
+              let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+              match ssh_host.command("systemctl", &args).output() {
                 Ok(output) if output.status.success() => {
-                  // Name the temp file after the unit file so the pager prompt shows e.g. "docker.service"
-                  let file_name = std::path::Path::new(&path)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "unit-file.txt".into());
                   let contents = String::from_utf8_lossy(&output.stdout).into_owned();
-                  show_in_pager(self.home.clone(), &terminal, &mut event, &action_tx, &file_name, &contents).await?;
+                  // Name the temp file after the unit so the pager prompt shows e.g. "docker.service"
+                  show_in_pager(self.home.clone(), &terminal, &mut event, &action_tx, &unit.name, &contents).await?;
                 },
                 Ok(output) => {
                   let stderr = String::from_utf8_lossy(&output.stderr);
-                  action_tx
-                    .send(Action::EnterError(format!("Failed to read unit file `{path}`: {}", stderr.trim())))?;
+                  action_tx.send(Action::EnterError(format!(
+                    "Failed to read unit file for `{}`: {}",
+                    unit.name,
+                    stderr.trim()
+                  )))?;
                 },
                 Err(e) => {
-                  action_tx.send(Action::EnterError(format!("Failed to read unit file `{path}`: {e}")))?;
+                  action_tx.send(Action::EnterError(format!("Failed to read unit file for `{}`: {e}", unit.name)))?;
                 },
               }
               continue;
             }
-            event.stop();
-            let mut tui = terminal.tui.lock().await;
-            tui.exit()?;
 
-            let read_unit_file_contents = || match std::fs::read_to_string(&path) {
-              Ok(contents) => contents,
-              Err(e) => {
-                error!("Failed to read unit file `{path}`: {e}");
-                "".to_string()
-              },
-            };
-
-            let unit_file_contents = read_unit_file_contents();
-            let editor = std::env::var("EDITOR").unwrap_or_else(|_| "nano".to_string());
-            match Command::new(&editor).arg(&path).status() {
-              Ok(_) => {
-                tui.enter()?;
-                tui.clear()?;
-                event = EventHandler::new(self.home.clone(), action_tx.clone());
-
-                let new_unit_file_contents = read_unit_file_contents();
-                if unit_file_contents != new_unit_file_contents {
-                  action_tx.send(Action::DaemonReload(unit))?;
-                }
-
-                action_tx.send(Action::EnterMode(Mode::ServiceList))?;
-              },
-              Err(e) => {
-                tui.enter()?;
-                tui.clear()?;
-                event = EventHandler::new(self.home.clone(), action_tx.clone());
-                action_tx.send(Action::EnterError(format!("Failed to open editor `{editor}`: {e}")))?;
-              },
+            // Let systemctl page its own output so we get its syntax highlighting
+            let mut cmd = systemctl_command(&unit, &["cat"]);
+            // systemd's default less flags include F (quit if the output fits on one screen), which
+            // would flash the unit file and drop straight back into the TUI
+            if std::env::var_os("SYSTEMD_LESS").is_none() {
+              cmd.env("SYSTEMD_LESS", "RSMK");
+            }
+            match run_in_terminal(self.home.clone(), &terminal, &mut event, &action_tx, cmd, None).await? {
+              Ok(_) => action_tx.send(Action::EnterMode(Mode::ServiceList))?,
+              Err(e) => action_tx.send(Action::EnterError(format!("Failed to run `systemctl cat`: {e}")))?,
             }
           },
           Action::OpenLogsInPager { logs } => {
@@ -184,6 +192,68 @@ impl App {
     }
     Ok(())
   }
+}
+
+/// `systemctl` arguments for running `verb` against `unit`, in the unit's scope
+fn systemctl_args(unit: &UnitId, verb: &[&str]) -> Vec<String> {
+  let mut args = vec![];
+  if unit.scope == UnitScope::User {
+    args.push("--user".to_string());
+  }
+  args.extend(verb.iter().map(|s| s.to_string()));
+  args.push(unit.name.clone());
+  args
+}
+
+fn systemctl_command(unit: &UnitId, verb: &[&str]) -> Command {
+  let mut cmd = Command::new("systemctl");
+  cmd.args(systemctl_args(unit, verb));
+  cmd
+}
+
+/// Extra advice to show if `systemctl edit` fails, when we can guess at the cause
+fn failure_hint(unit: &UnitId) -> Option<String> {
+  (unit.scope == UnitScope::Global && !running_as_root()).then(|| {
+    format!(
+      "Editing system units usually needs root. Try `sudo systemctl edit {}`, or run systemctl-tui with sudo.",
+      unit.name
+    )
+  })
+}
+
+/// Drop out of the TUI and run an interactive command (an editor, a pager) in the terminal,
+/// then restore the TUI. Replaces `event` with a fresh handler (the old one is stopped).
+///
+/// If the command fails, wait for Enter before restoring the TUI: whatever the command printed
+/// about why it failed would otherwise vanish behind the TUI immediately. We can't capture its
+/// stderr instead because `systemctl edit` refuses to run unless stderr is a TTY.
+async fn run_in_terminal(
+  home: Arc<Mutex<Home>>,
+  terminal: &TerminalHandler,
+  event: &mut EventHandler,
+  action_tx: &mpsc::UnboundedSender<Action>,
+  mut cmd: Command,
+  failure_hint: Option<String>,
+) -> Result<std::io::Result<ExitStatus>> {
+  event.stop();
+  let mut tui = terminal.tui.lock().await;
+  tui.exit()?;
+
+  let status = cmd.status();
+  if let Ok(status) = &status {
+    if !status.success() {
+      if let Some(hint) = failure_hint {
+        eprintln!("\n{hint}");
+      }
+      eprint!("\nPress Enter to return to systemctl-tui...");
+      let _ = std::io::stdin().read_line(&mut String::new());
+    }
+  }
+
+  tui.enter()?;
+  tui.clear()?;
+  *event = EventHandler::new(home, action_tx.clone());
+  Ok(status)
 }
 
 /// Drop out of the TUI, show `contents` in the user's pager via a temp file named `file_name`,
