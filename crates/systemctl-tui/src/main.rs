@@ -122,7 +122,15 @@ async fn main() -> Result<()> {
   };
 
   // Connect before entering the TUI so SSH auth prompts (password, 2FA) work
-  let host = if args.remote { Some(remote_picker::choose_remote_host()?) } else { args.host };
+  let host = if args.remote {
+    match remote_picker::choose_remote_host()? {
+      Some(host) => Some(host),
+      // Cancelled with Esc/q/ctrl+c. Exit quietly, like fzf does
+      None => std::process::exit(130),
+    }
+  } else {
+    args.host
+  };
   if let Some(host) = host {
     println!("Connecting to {host}...");
     if let Err(e) = ssh::init(host) {
