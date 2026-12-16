@@ -10,7 +10,7 @@ use tracing::debug;
 use crate::{
   action::Action,
   components::{
-    home::{Home, LogOrder, Mode},
+    home::{Home, LogOrder, Mode, UnitStatus},
     Component,
   },
   event::EventHandler,
@@ -26,8 +26,13 @@ pub struct App {
 }
 
 impl App {
-  pub fn new(scope: Scope, limit_units: Vec<String>, log_order: LogOrder) -> Result<Self> {
-    let home = Home::new(scope, &limit_units, log_order);
+  pub fn new(
+    scope: Scope,
+    limit_units: Vec<String>,
+    log_order: LogOrder,
+    status_filter: &[UnitStatus],
+  ) -> Result<Self> {
+    let home = Home::new(scope, &limit_units, log_order).with_status_filter(status_filter);
     let home = Arc::new(Mutex::new(home));
     Ok(Self { scope, home, limit_units, should_quit: false })
   }

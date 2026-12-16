@@ -1,8 +1,8 @@
 use anyhow::Result;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{builder::PossibleValuesParser, builder::TypedValueParser, Parser, Subcommand, ValueEnum};
 use systemctl_tui::{
   app::App,
-  components::home::LogOrder,
+  components::home::{LogOrder, UnitStatus},
   remote_picker, ssh, systemd,
   utils::{get_data_dir, initialize_logging, initialize_panic_handler, version},
 };
@@ -33,6 +33,21 @@ struct Args {
   /// Choose a remote host from SSH config
   #[clap(short, long, conflicts_with = "host")]
   remote: bool,
+  /// Start with the unit list filtered to these statuses, e.g. `--filter failed` or `--filter failed,timers`
+  ///
+  /// These are the same options as the filter popup (`f` in the TUI), and you can still change them
+  /// there. Within each category (type, activation, enablement, load) only the listed statuses are
+  /// shown; categories you don't mention keep their defaults. So `--filter failed` shows failed units
+  /// of any type, and `--filter failed,timers` shows failed timers. `templates` and `not-found` units
+  /// are hidden unless you list them.
+  #[clap(
+    short,
+    long,
+    value_delimiter = ',',
+    value_parser = PossibleValuesParser::new(UnitStatus::ALL.map(|status| status.label()))
+      .map(|label| UnitStatus::from_label(&label).expect("clap only accepts known labels")),
+  )]
+  filter: Vec<UnitStatus>,
   /// Order used to display service logs
   #[clap(long, value_enum, default_value_t = CliLogOrder::NewestFirst)]
   log_order: CliLogOrder,
@@ -117,7 +132,7 @@ async fn main() -> Result<()> {
     }
   }
 
-  let mut app = App::new(scope, args.limit_units, args.log_order.into())?;
+  let mut app = App::new(scope, args.limit_units, args.log_order.into(), &args.filter)?;
   let result = app.run().await;
   ssh::teardown();
   result?;
@@ -139,5 +154,22 @@ mod tests {
   fn explicit_unit_patterns_replace_defaults() {
     let args = Args::try_parse_from(["systemctl-tui", "--limit-units", "*.timer"]).unwrap();
     assert_eq!(args.limit_units, ["*.timer"]);
+  }
+
+  #[test]
+  fn filter_defaults_to_empty() {
+    let args = Args::try_parse_from(["systemctl-tui"]).unwrap();
+    assert!(args.filter.is_empty());
+  }
+
+  #[test]
+  fn filter_accepts_comma_separated_and_repeated_values() {
+    let args = Args::try_parse_from(["systemctl-tui", "--filter", "failed,timers", "-f", "not-found"]).unwrap();
+    assert_eq!(args.filter, [UnitStatus::Failed, UnitStatus::Timer, UnitStatus::NotFound]);
+  }
+
+  #[test]
+  fn filter_rejects_unknown_statuses() {
+    assert!(Args::try_parse_from(["systemctl-tui", "--filter", "faild"]).is_err());
   }
 }
