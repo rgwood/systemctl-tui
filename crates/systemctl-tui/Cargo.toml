@@ -51,6 +51,7 @@ is-wsl = "0.4.0"
 tracing-appender = "0.2.3"
 terminal-light = "1"
 base64 = "0.22"
+clap_complete = "4.6.9"
 
 [[bin]]
 name = "systemctl-tui"

@@ -1,5 +1,6 @@
 use anyhow::Result;
-use clap::{builder::PossibleValuesParser, builder::TypedValueParser, Parser, Subcommand, ValueEnum};
+use clap::{builder::PossibleValuesParser, builder::TypedValueParser, CommandFactory, Parser, Subcommand, ValueEnum};
+use clap_complete::Shell;
 use systemctl_tui::{
   app::App,
   components::home::{LogOrder, UnitStatus},
@@ -57,6 +58,11 @@ struct Args {
 enum Commands {
   /// Show the path to the logs directory
   ShowLogsPath,
+  /// Print a shell completion script, e.g. `systemctl-tui completions zsh > ~/.zfunc/_systemctl-tui`
+  Completions {
+    /// The shell to generate completions for
+    shell: Shell,
+  },
 }
 
 #[derive(Parser, Debug, ValueEnum, Clone)]
@@ -95,6 +101,10 @@ async fn main() -> Result<()> {
     Some(Commands::ShowLogsPath) => {
       let logs_path = get_data_dir()?;
       println!("{}", logs_path.display());
+      return Ok(());
+    },
+    Some(Commands::Completions { shell }) => {
+      clap_complete::generate(shell, &mut Args::command(), env!("CARGO_BIN_NAME"), &mut std::io::stdout());
       return Ok(());
     },
     None => {
@@ -154,6 +164,16 @@ mod tests {
   fn explicit_unit_patterns_replace_defaults() {
     let args = Args::try_parse_from(["systemctl-tui", "--limit-units", "*.timer"]).unwrap();
     assert_eq!(args.limit_units, ["*.timer"]);
+  }
+
+  #[test]
+  fn generates_completions_for_every_shell() {
+    for shell in Shell::value_variants() {
+      let mut script = Vec::new();
+      clap_complete::generate(*shell, &mut Args::command(), "systemctl-tui", &mut script);
+      let script = String::from_utf8(script).unwrap();
+      assert!(script.contains("--filter"), "{shell} completions should mention --filter");
+    }
   }
 
   #[test]
