@@ -16,4 +16,4 @@ expression: terminal.backend()
 "│         │  ✓ masked       m││        │"
 "│         │  ✓ loaded       l││        │"
 "╰─────────│    not-found    u│╰────────╯"
-"Toggle: <s╰──────────────────╯e: nv0.8.0"
+"Toggle: <s╰──────────────────╯e: nv0.9.0"
