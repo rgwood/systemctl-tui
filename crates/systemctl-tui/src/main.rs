@@ -1,6 +1,5 @@
 use anyhow::Result;
 use clap::{builder::PossibleValuesParser, builder::TypedValueParser, CommandFactory, Parser, Subcommand, ValueEnum};
-use clap_complete::Shell;
 use systemctl_tui::{
   app::App,
   components::home::{LogOrder, UnitStatus},
@@ -61,8 +60,34 @@ enum Commands {
   /// Print a shell completion script, e.g. `systemctl-tui completions zsh > ~/.zfunc/_systemctl-tui`
   Completions {
     /// The shell to generate completions for
-    shell: Shell,
+    shell: CompletionShell,
   },
+}
+
+/// `clap_complete::Shell` plus nushell, which lives in its own crate
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CompletionShell {
+  Bash,
+  Elvish,
+  Fish,
+  Nushell,
+  #[value(name = "powershell")]
+  PowerShell,
+  Zsh,
+}
+
+impl CompletionShell {
+  fn generate(self, bin_name: &str, out: &mut dyn std::io::Write) {
+    let mut cmd = Args::command();
+    match self {
+      CompletionShell::Bash => clap_complete::generate(clap_complete::Shell::Bash, &mut cmd, bin_name, out),
+      CompletionShell::Elvish => clap_complete::generate(clap_complete::Shell::Elvish, &mut cmd, bin_name, out),
+      CompletionShell::Fish => clap_complete::generate(clap_complete::Shell::Fish, &mut cmd, bin_name, out),
+      CompletionShell::Nushell => clap_complete::generate(clap_complete_nushell::Nushell, &mut cmd, bin_name, out),
+      CompletionShell::PowerShell => clap_complete::generate(clap_complete::Shell::PowerShell, &mut cmd, bin_name, out),
+      CompletionShell::Zsh => clap_complete::generate(clap_complete::Shell::Zsh, &mut cmd, bin_name, out),
+    }
+  }
 }
 
 #[derive(Parser, Debug, ValueEnum, Clone)]
@@ -104,7 +129,7 @@ async fn main() -> Result<()> {
       return Ok(());
     },
     Some(Commands::Completions { shell }) => {
-      clap_complete::generate(shell, &mut Args::command(), env!("CARGO_BIN_NAME"), &mut std::io::stdout());
+      shell.generate(env!("CARGO_BIN_NAME"), &mut std::io::stdout());
       return Ok(());
     },
     None => {
@@ -168,11 +193,11 @@ mod tests {
 
   #[test]
   fn generates_completions_for_every_shell() {
-    for shell in Shell::value_variants() {
+    for shell in CompletionShell::value_variants() {
       let mut script = Vec::new();
-      clap_complete::generate(*shell, &mut Args::command(), "systemctl-tui", &mut script);
+      shell.generate("systemctl-tui", &mut script);
       let script = String::from_utf8(script).unwrap();
-      assert!(script.contains("--filter"), "{shell} completions should mention --filter");
+      assert!(script.contains("--filter"), "{shell:?} completions should mention --filter");
     }
   }
 

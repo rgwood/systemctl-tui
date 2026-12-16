@@ -71,7 +71,7 @@ sudo ln -s ~/.cargo/bin/systemctl-tui /usr/bin/systemctl-tui
 
 ### Shell completions
 
-`systemctl-tui completions <shell>` prints a completion script for bash, zsh, fish, elvish or PowerShell. For example:
+`systemctl-tui completions <shell>` prints a completion script for bash, zsh, fish, nushell, elvish or PowerShell. For example:
 
 ```sh
 # bash
@@ -82,6 +82,10 @@ systemctl-tui completions zsh > ~/.zfunc/_systemctl-tui
 
 # fish
 systemctl-tui completions fish > ~/.config/fish/completions/systemctl-tui.fish
+
+# nushell (then add `source ~/.config/nushell/completions/systemctl-tui.nu` to your config.nu)
+mkdir ~/.config/nushell/completions
+systemctl-tui completions nushell | save -f ~/.config/nushell/completions/systemctl-tui.nu
 ```
 
 ## Filtering by status
