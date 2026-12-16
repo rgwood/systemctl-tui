@@ -69,6 +69,20 @@ nix-shell -p systemctl-tui
 sudo ln -s ~/.cargo/bin/systemctl-tui /usr/bin/systemctl-tui
 ```
 
+## Filtering by status
+
+Press `f` to filter the unit list by type, activation, enablement and load state. To start with a filter already applied, pass `--filter`:
+
+```sh
+# Just the failed units
+systemctl-tui --filter failed
+
+# Failed timers only
+systemctl-tui --filter failed,timers
+```
+
+Within each category, only the statuses you list are shown. Categories you don't mention keep their defaults. This pairs nicely with an alias, like `alias stf='systemctl-tui --filter failed'`.
+
 ## Remote hosts
 
 `systemctl-tui --host user@hostname` and `systemctl-tui --remote` manage a remote machine over SSH, no remote install needed.

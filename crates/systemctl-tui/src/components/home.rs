@@ -80,7 +80,7 @@ pub enum UnitStatus {
 }
 
 impl UnitStatus {
-  const ALL: [UnitStatus; 13] = [
+  pub const ALL: [UnitStatus; 13] = [
     UnitStatus::Template,
     UnitStatus::Service,
     UnitStatus::Timer,
@@ -102,7 +102,35 @@ impl UnitStatus {
   /// not-found units are dangling references that can't be started.
   const DEFAULT_HIDDEN: [UnitStatus; 2] = [UnitStatus::Template, UnitStatus::NotFound];
 
-  fn label(&self) -> &'static str {
+  pub fn from_label(label: &str) -> Option<UnitStatus> {
+    UnitStatus::ALL.into_iter().find(|status| status.label() == label)
+  }
+
+  fn default_visible() -> HashSet<UnitStatus> {
+    UnitStatus::ALL.into_iter().filter(|s| !UnitStatus::DEFAULT_HIDDEN.contains(s)).collect()
+  }
+
+  /// The statuses to show for a `--filter` list. Within each category the filter mentions,
+  /// only the listed statuses are shown; categories it doesn't mention keep their defaults.
+  /// So `failed` means "failed units, of any type or enablement", and `failed,timers` means
+  /// failed timers.
+  fn visible_for_filter(filter: &[UnitStatus]) -> HashSet<UnitStatus> {
+    let mut visible = UnitStatus::default_visible();
+    for (_, members) in STATUS_CATEGORIES {
+      if members.iter().any(|status| filter.contains(status)) {
+        for status in *members {
+          if filter.contains(status) {
+            visible.insert(*status);
+          } else {
+            visible.remove(status);
+          }
+        }
+      }
+    }
+    visible
+  }
+
+  pub fn label(&self) -> &'static str {
     match self {
       UnitStatus::Template => "templates",
       UnitStatus::Service => "services",
@@ -440,8 +468,16 @@ impl<T> StatefulList<T> {
 impl Home {
   pub fn new(scope: Scope, limit_units: &[String], log_order: LogOrder) -> Self {
     let limit_units = limit_units.to_vec();
-    let filtered_statuses = UnitStatus::ALL.into_iter().filter(|s| !UnitStatus::DEFAULT_HIDDEN.contains(s)).collect();
+    let filtered_statuses = UnitStatus::default_visible();
     Self { scope, limit_units, filtered_statuses, filter_cursor: 0, log_order, follow_logs: true, ..Default::default() }
+  }
+
+  /// Start with the status filter set from `--filter`. The user can still change it in the UI.
+  pub fn with_status_filter(mut self, filter: &[UnitStatus]) -> Self {
+    if !filter.is_empty() {
+      self.filtered_statuses = UnitStatus::visible_for_filter(filter);
+    }
+    self
   }
 
   fn reset_logs_viewport(&mut self) {
@@ -3547,6 +3583,68 @@ mod tests {
     home.refresh_filtered_units();
 
     assert!(home.filtered_units.items.is_empty());
+  }
+
+  /// Unit names left in the list after applying a `--filter` to a fixed set of units
+  fn names_with_filter(filter: &[UnitStatus]) -> Vec<String> {
+    let mut home = Home::new(Scope::All, &[], LogOrder::NewestFirst).with_status_filter(filter);
+    let (journalctl_tx, _journalctl_rx) = std::sync::mpsc::channel();
+    home.journalctl_tx = Some(journalctl_tx);
+    for (name, activation_state, load_state) in [
+      ("web.service", "active", "loaded"),
+      ("broken.service", "failed", "loaded"),
+      ("backup.timer", "active", "loaded"),
+      ("stuck.timer", "failed", "loaded"),
+      ("gone.service", "inactive", "not-found"),
+      ("backup@.service", "inactive", "loaded"),
+    ] {
+      let mut unit = test_unit(name);
+      unit.activation_state = activation_state.into();
+      unit.load_state = load_state.into();
+      home.all_units.insert(unit.id(), unit);
+    }
+    home.refresh_filtered_units();
+    home.filtered_units.items.iter().map(|item| item.unit.name.clone()).sorted().collect()
+  }
+
+  #[test]
+  fn empty_cli_filter_keeps_the_default_filter() {
+    assert_eq!(names_with_filter(&[]), ["backup.timer", "broken.service", "stuck.timer", "web.service"]);
+  }
+
+  #[test]
+  fn cli_filter_narrows_only_the_categories_it_mentions() {
+    // Activation is narrowed to failed; type is untouched, so both services and timers show up
+    assert_eq!(names_with_filter(&[UnitStatus::Failed]), ["broken.service", "stuck.timer"]);
+  }
+
+  #[test]
+  fn cli_filter_combines_categories_with_and() {
+    assert_eq!(names_with_filter(&[UnitStatus::Failed, UnitStatus::Timer]), ["stuck.timer"]);
+  }
+
+  #[test]
+  fn cli_filter_combines_statuses_in_one_category_with_or() {
+    assert_eq!(
+      names_with_filter(&[UnitStatus::Active, UnitStatus::Failed, UnitStatus::Service]),
+      ["broken.service", "web.service"]
+    );
+  }
+
+  #[test]
+  fn cli_filter_can_show_units_that_are_hidden_by_default() {
+    assert_eq!(names_with_filter(&[UnitStatus::NotFound]), ["gone.service"]);
+    assert_eq!(
+      names_with_filter(&[UnitStatus::Template]),
+      ["backup.timer", "backup@.service", "broken.service", "stuck.timer", "web.service"]
+    );
+  }
+
+  #[test]
+  fn status_labels_round_trip() {
+    for status in UnitStatus::ALL {
+      assert_eq!(UnitStatus::from_label(status.label()), Some(status));
+    }
   }
 
   #[test]
