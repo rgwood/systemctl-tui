@@ -69,6 +69,25 @@ nix-shell -p systemctl-tui
 sudo ln -s ~/.cargo/bin/systemctl-tui /usr/bin/systemctl-tui
 ```
 
+### Shell completions
+
+`systemctl-tui completions <shell>` prints a completion script for bash, zsh, fish, nushell, elvish or PowerShell. For example:
+
+```sh
+# bash
+systemctl-tui completions bash > ~/.local/share/bash-completion/completions/systemctl-tui
+
+# zsh (make sure ~/.zfunc is in your fpath before compinit runs)
+systemctl-tui completions zsh > ~/.zfunc/_systemctl-tui
+
+# fish
+systemctl-tui completions fish > ~/.config/fish/completions/systemctl-tui.fish
+
+# nushell (then add `source ~/.config/nushell/completions/systemctl-tui.nu` to your config.nu)
+mkdir ~/.config/nushell/completions
+systemctl-tui completions nushell | save -f ~/.config/nushell/completions/systemctl-tui.nu
+```
+
 ## Filtering by status
 
 Press `f` to filter the unit list by type, activation, enablement and load state. To start with a filter already applied, pass `--filter`:
